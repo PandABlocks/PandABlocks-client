@@ -20,7 +20,8 @@ class _SocketHelper:
 
     @property
     def socket(self) -> socket.socket:
-        assert self._socket, "connect() not called yet"
+        if not self._socket:
+            raise RuntimeError("connect() not called yet")
         return self._socket
 
     def close(self):
@@ -45,15 +46,17 @@ class BlockingClient:
 
     def __init__(self, host: str):
         self._host = host
-        self._ctrl_connection = ControlConnection()
+        self._ctrl_connection: ControlConnection | None = None
         self._ctrl_socket = _SocketHelper()
 
     def connect(self):
         """Connect to the control port, and be ready to handle commands"""
+        self._ctrl_connection = ControlConnection()
         self._ctrl_socket.connect(self._host, 8888)
 
     def close(self):
         """Close the control connection, and wait for completion"""
+        self._ctrl_connection = None
         self._ctrl_socket.close()
 
     def __enter__(self) -> "BlockingClient":
@@ -84,6 +87,8 @@ class BlockingClient:
             timeout: If no reponse in this time, raise `socket.timeout`
         """
         s = self._ctrl_socket.socket
+        if self._ctrl_connection is None:
+            raise RuntimeError("connect() was not called")
         s.settimeout(timeout)
         if isinstance(commands, Command):
             commands = [commands]
@@ -99,7 +104,8 @@ class BlockingClient:
             to_send = self._ctrl_connection.receive_bytes(received)
             s.sendall(to_send)
             for command, response in self._ctrl_connection.responses():
-                assert cr[id(command)] is ..., "Already got response for {command}"
+                if cr[id(command)] is not ...:
+                    raise RuntimeError(f"Already got response for {command}")
                 cr[id(command)] = response
         responses = list(cr.values())
         for response in responses:

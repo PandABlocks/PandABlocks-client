@@ -29,7 +29,7 @@ dev = [
     "mock",
     "types-mock",
     "atomicwrites",
-    "typed-ast",
+    #"typed-ast",
     "copier",
     "myst-parser",
     "pipdeptree",

@@ -18,12 +18,14 @@ class _StreamHelper:
 
     @property
     def reader(self) -> StreamReader:
-        assert self._reader, "connect() not called yet"
+        if not self._reader:
+            raise RuntimeError("connect() not called yet")
         return self._reader
 
     @property
     def writer(self) -> StreamWriter:
-        assert self._writer, "connect() not called yet"
+        if not self._writer:
+            raise RuntimeError("connect() not called yet")
         return self._writer
 
     async def write_and_drain(self, data: bytes, timeout: Optional[float] = None):
@@ -65,13 +67,15 @@ class AsyncioClient:
 
     def __init__(self, host: str):
         self._host = host
-        self._ctrl_connection = ControlConnection()
+        self._ctrl_connection: ControlConnection | None = None
         self._ctrl_task: Optional[asyncio.Task] = None
         self._ctrl_queues: Dict[int, asyncio.Queue] = {}
         self._ctrl_stream = _StreamHelper()
 
     async def connect(self):
         """Connect to the control port, and be ready to handle commands"""
+        self._ctrl_connection = ControlConnection()
+        self._ctrl_queues.clear()
         await self._ctrl_stream.connect(self._host, 8888)
 
         self._ctrl_task = asyncio.create_task(
@@ -81,13 +85,16 @@ class AsyncioClient:
     def is_connected(self):
         """True if there is a currently active connection.
         NOTE: This does not indicate if the remote end is still connected."""
-        if self._ctrl_task and not self._ctrl_task.done():
+        if self._ctrl_task and not self._ctrl_task.done() and self._ctrl_connection:
             return True
         return False
 
     async def close(self):
         """Close the control connection, and wait for completion"""
-        assert self._ctrl_task, "connect() not called yet"
+        if not self._ctrl_task:
+            raise RuntimeError("connect() not called yet")
+
+        self._ctrl_connection = None
         self._ctrl_task.cancel()
         await self._ctrl_stream.close()
 
@@ -102,6 +109,8 @@ class AsyncioClient:
         while True:
             received = await reader.read(4096)
             try:
+                if not self._ctrl_connection:
+                    raise RuntimeError("Client disconnected during read!")
                 to_send = self._ctrl_connection.receive_bytes(received)
                 await self._ctrl_stream.write_and_drain(to_send)
                 for command, response in self._ctrl_connection.responses():
@@ -116,9 +125,14 @@ class AsyncioClient:
         Args:
             command: The `Command` to send
         """
+
         queue: asyncio.Queue[T] = asyncio.Queue()
         # Need to use the id as non-frozen dataclasses don't hash
         self._ctrl_queues[id(command)] = queue
+
+        if not self._ctrl_connection:
+            raise RuntimeError("connect() has not been called")
+
         to_send = self._ctrl_connection.send(command)
         await self._ctrl_stream.write_and_drain(to_send, timeout)
         response = await asyncio.wait_for(queue.get(), timeout)
