@@ -139,6 +139,8 @@ class BlockingClient:
         try:
             while True:
                 received = s.recv(4096)
+                if not received:
+                    raise ConnectionError("Data connection closed by the PandA")
                 yield from connection.receive_bytes(received)
         finally:
             data_socket.close()

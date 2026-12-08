@@ -107,6 +107,15 @@ async def test_asyncio_data_timeout(dummy_server_async, fast_dump):
                 "This goes forever, when it runs out of data we will get our timeout"
 
 
+async def test_asyncio_data_connection_closed(dummy_server_async, fast_dump):
+    dummy_server_async.data = list(fast_dump)[:1]
+    dummy_server_async.close_data_when_done = True
+    async with AsyncioClient("localhost") as client:
+        with pytest.raises(ConnectionError, match="Data connection closed"):
+            async for _ in client.data(frame_timeout=1):
+                pass
+
+
 async def test_asyncio_empty_frame_error():
     dummy_data = [b"ABC"] * 10 + [b""]
     dummy_data_iter = iter(dummy_data)

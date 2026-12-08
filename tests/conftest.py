@@ -290,6 +290,10 @@ class DummyServer:
         self.send: deque[str] = deque()
         # Add to this to give the data port something to send
         self.data: Iterable[bytes] = []
+        # Close the data connection once all data has been sent
+        self.close_data_when_done = False
+        # Open client connections, closed on shutdown()
+        self._writers: set[asyncio.StreamWriter] = set()
 
         if self.debug and os.path.isfile(self._debug_file):
             os.remove(self._debug_file)
@@ -299,6 +303,7 @@ class DummyServer:
     ):
         buf = Buffer()
         is_multiline = False
+        self._writers.add(writer)
 
         while True:
             received = await reader.read(4096)
@@ -326,11 +331,17 @@ class DummyServer:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ):
         # oneshot data writer
+        self._writers.add(writer)
         await reader.read(4096)
         for data in self.data:
             await asyncio.sleep(0.1)
             writer.write(data)
             await writer.drain()
+        if not self.close_data_when_done:
+            # Hold the connection open until the client disconnects, otherwise
+            # Python >= 3.12 closes it when the writer is garbage collected
+            await reader.read()
+        writer.close()
 
     async def open(self):
         self._ctrl_server = await asyncio.start_server(
@@ -341,8 +352,16 @@ class DummyServer:
         )
 
     async def close(self):
+        """Stop accepting connections, leaving existing ones open"""
         self._ctrl_server.close()
         self._data_server.close()
+
+    async def shutdown(self):
+        """Stop accepting connections and close existing ones"""
+        await self.close()
+        for writer in self._writers:
+            writer.close()
+        # Python >= 3.12 waits for open connections to close here
         await self._ctrl_server.wait_closed()
         await self._data_server.wait_closed()
 
@@ -352,7 +371,7 @@ async def dummy_server_async():
     server = DummyServer()
     await server.open()
     yield server
-    await server.close()
+    await server.shutdown()
 
 
 @pytest_asyncio.fixture
@@ -364,7 +383,7 @@ def dummy_server_in_thread():
     f = asyncio.run_coroutine_threadsafe(server.open(), loop)
     f.result()
     yield server
-    asyncio.run_coroutine_threadsafe(server.close(), loop).result()
+    asyncio.run_coroutine_threadsafe(server.shutdown(), loop).result()
     loop.call_soon_threadsafe(loop.stop())
     t.join()
 

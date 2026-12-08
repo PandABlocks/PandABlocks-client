@@ -179,6 +179,10 @@ class AsyncioClient:
             raise asyncio.TimeoutError(f"No data received for {frame_timeout}s")
             yield
 
+        def raise_connectionerror():
+            raise ConnectionError("Data connection closed by the PandA")
+            yield
+
         async def periodic_flush():
             if flush_period is not None:
                 while True:
@@ -196,8 +200,13 @@ class AsyncioClient:
                 except asyncio.TimeoutError:
                     queue.put_nowait(raise_timeouterror())
                     break
-                else:
-                    queue.put_nowait(connection.receive_bytes(recv, flush_every_frame))
+                if not recv:
+                    # EOF: flush any partial data, then report the disconnect.
+                    # Without this, read() returns b"" immediately forever.
+                    queue.put_nowait(connection.flush())
+                    queue.put_nowait(raise_connectionerror())
+                    break
+                queue.put_nowait(connection.receive_bytes(recv, flush_every_frame))
 
         await stream.connect(self._host, 8889)
         await stream.write_and_drain(connection.connect(scaled))
