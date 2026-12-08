@@ -5,6 +5,7 @@ import pytest
 
 from pandablocks.asyncio import AsyncioClient
 from pandablocks.commands import CommandError, Get, Put
+from pandablocks.connections import ControlConnection
 
 # Timeout in seconds
 TIMEOUT = 3
@@ -148,6 +149,26 @@ async def test_asyncio_empty_frame_error():
     ):
         await client._ctrl_read_forever(reader)
     assert written == dummy_data[:-1]
+
+
+async def test_asyncio_pending_send_fails_on_disconnect():
+    class DummyControlStream:
+        async def write_and_drain(self, data, timeout=None):
+            pass
+
+    client = AsyncioClient("localhost")
+    client._ctrl_stream = DummyControlStream()
+    client._ctrl_connection = ControlConnection()
+
+    pending = asyncio.create_task(client.send(Get("PCAP.ACTIVE")))
+    await asyncio.sleep(0)  # let send() register and start waiting
+
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    with pytest.raises(ConnectionError):
+        await client._ctrl_read_forever(reader)
+    with pytest.raises(ConnectionError, match="Has the PandA disconnected"):
+        await asyncio.wait_for(pending, TIMEOUT)
 
 
 @pytest.mark.asyncio

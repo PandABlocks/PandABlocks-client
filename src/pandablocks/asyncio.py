@@ -73,10 +73,16 @@ class AsyncioClient:
         self._ctrl_queues: dict[int, asyncio.Queue] = {}
         self._ctrl_stream = _StreamHelper()
 
+    def _fail_pending_sends(self, message: str):
+        """Wake any send() still waiting for a response with a ConnectionError"""
+        for queue in self._ctrl_queues.values():
+            queue.put_nowait(ConnectionError(message))
+        self._ctrl_queues.clear()
+
     async def connect(self):
         """Connect to the control port, and be ready to handle commands"""
         self._ctrl_connection = ControlConnection()
-        self._ctrl_queues.clear()
+        self._fail_pending_sends("Control connection was remade")
         await self._ctrl_stream.connect(self._host, 8888)
 
         self._ctrl_task = asyncio.create_task(
@@ -100,6 +106,7 @@ class AsyncioClient:
 
         self._ctrl_connection = None
         self._ctrl_task.cancel()
+        self._fail_pending_sends("Control connection closed")
         await self._ctrl_stream.close()
 
     async def __aenter__(self) -> "AsyncioClient":
@@ -123,6 +130,7 @@ class AsyncioClient:
                     "Has the PandA disconnected?"
                 )
                 logging.error(error_str)
+                self._fail_pending_sends(error_str)
                 raise ConnectionError(error_str)
 
             try:
