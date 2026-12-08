@@ -40,3 +40,13 @@ def test_blocking_data(
             if len(events) == 8:
                 break
     assert slow_dump_expected == events
+
+
+def test_blocking_data_connection_closed(dummy_server_in_thread, slow_dump):
+    server = dummy_server_in_thread()
+    server.data = list(slow_dump)[:1]
+    server.close_data_when_done = True
+    with BlockingClient("localhost") as client:
+        with pytest.raises(ConnectionError, match="Data connection closed"):
+            for _ in client.data(frame_timeout=1):
+                pass

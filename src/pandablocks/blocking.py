@@ -22,7 +22,8 @@ class _SocketHelper:
 
     @property
     def socket(self) -> socket.socket:
-        assert self._socket, "connect() not called yet"
+        if not self._socket:
+            raise RuntimeError("connect() not called yet")
         return self._socket
 
     def close(self):
@@ -47,18 +48,20 @@ class BlockingClient:
 
     def __init__(self, host: str):
         self._host = host
-        self._ctrl_connection = ControlConnection()
+        self._ctrl_connection: ControlConnection | None = None
         self._ctrl_socket = _SocketHelper()
         self._ctrl_socket_lock = Lock()
 
     def connect(self):
         """Connect to the control port, and be ready to handle commands"""
+        self._ctrl_connection = ControlConnection()
         self._ctrl_socket.connect(self._host, 8888)
         identification = self.send(Identify(), timeout=1)
         self._ctrl_connection.set_api(identification.software_api())
 
     def close(self):
         """Close the control connection, and wait for completion"""
+        self._ctrl_connection = None
         self._ctrl_socket.close()
 
     def __enter__(self) -> "BlockingClient":
@@ -89,6 +92,8 @@ class BlockingClient:
             timeout: If no reponse in this time, raise `socket.timeout`
         """
         with self._ctrl_socket_lock:
+            if self._ctrl_connection is None:
+                raise RuntimeError("connect() was not called")
             s = self._ctrl_socket.socket
             s.settimeout(timeout)
             if isinstance(commands, Command):
@@ -136,6 +141,8 @@ class BlockingClient:
         try:
             while True:
                 received = s.recv(4096)
+                if not received:
+                    raise ConnectionError("Data connection closed by the PandA")
                 yield from connection.receive_bytes(received)
         finally:
             data_socket.close()

@@ -299,6 +299,8 @@ class DummyServer:
         )
         # Add to this to give the data port something to send
         self.data: Iterable[bytes] = []
+        # Close the data connection once all data has been sent
+        self.close_data_when_done = False
 
         # Track active connections
         self._connections: set[asyncio.StreamWriter] = set()
@@ -346,6 +348,8 @@ class DummyServer:
             await asyncio.sleep(0.1)
             writer.write(data)
             await writer.drain()
+        if self.close_data_when_done:
+            writer.close()
 
     async def open(self):
         self._ctrl_server = await asyncio.start_server(

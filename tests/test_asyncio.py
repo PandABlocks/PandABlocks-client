@@ -5,6 +5,7 @@ import pytest
 
 from pandablocks.asyncio import AsyncioClient
 from pandablocks.commands import CommandError, Get, Put
+from pandablocks.connections import ControlConnection
 
 # Timeout in seconds
 TIMEOUT = 3
@@ -110,6 +111,16 @@ async def test_asyncio_data_timeout(dummy_server_async, fast_dump):
                 "This goes forever, when it runs out of data we will get our timeout"
 
 
+async def test_asyncio_data_connection_closed(dummy_server_async, fast_dump):
+    server = await dummy_server_async()
+    server.data = list(fast_dump)[:1]
+    server.close_data_when_done = True
+    async with AsyncioClient("localhost") as client:
+        with pytest.raises(ConnectionError, match="Data connection closed"):
+            async for _ in client.data(frame_timeout=1):
+                pass
+
+
 async def test_asyncio_empty_frame_error():
     dummy_data = [b"ABC"] * 10 + [b""]
     dummy_data_iter = iter(dummy_data)
@@ -138,6 +149,26 @@ async def test_asyncio_empty_frame_error():
     ):
         await client._ctrl_read_forever(reader)
     assert written == dummy_data[:-1]
+
+
+async def test_asyncio_pending_send_fails_on_disconnect():
+    class DummyControlStream:
+        async def write_and_drain(self, data, timeout=None):
+            pass
+
+    client = AsyncioClient("localhost")
+    client._ctrl_stream = DummyControlStream()
+    client._ctrl_connection = ControlConnection()
+
+    pending = asyncio.create_task(client.send(Get("PCAP.ACTIVE")))
+    await asyncio.sleep(0)  # let send() register and start waiting
+
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    with pytest.raises(ConnectionError):
+        await client._ctrl_read_forever(reader)
+    with pytest.raises(ConnectionError, match="Has the PandA disconnected"):
+        await asyncio.wait_for(pending, TIMEOUT)
 
 
 @pytest.mark.asyncio
