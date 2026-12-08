@@ -6,7 +6,7 @@ import pytest
 from pandablocks.commands import (
     Append,
     ChangeGroup,
-    CommandException,
+    CommandError,
     Get,
     GetBlockInfo,
     GetChanges,
@@ -15,14 +15,16 @@ from pandablocks.commands import (
     GetMultiline,
     GetPcapBitsLabels,
     GetState,
+    Identify,
     Put,
     SetState,
+    VersionError,
     is_multiline_command,
 )
 from pandablocks.connections import (
     ControlConnection,
     DataConnection,
-    NoContextAvailable,
+    NoContextAvailableError,
 )
 from pandablocks.responses import (
     BitMuxFieldInfo,
@@ -34,6 +36,7 @@ from pandablocks.responses import (
     ExtOutBitsFieldInfo,
     ExtOutFieldInfo,
     FieldInfo,
+    Identification,
     PosMuxFieldInfo,
     PosOutFieldInfo,
     ScalarFieldInfo,
@@ -76,6 +79,63 @@ def test_get_line():
     assert get_responses(conn, b"OK =1\n") == [(cmd, "1")]
 
 
+def test_identify():
+    conn = ControlConnection()
+    cmd = Identify()
+    assert conn.send(cmd) == b"*IDN?\n"
+
+    expected_result = [
+        (
+            cmd,
+            Identification(
+                software="4.1", fpga="4.1.0 816147d6 00000000", rootfs="PandA 4.1"
+            ),
+        )
+    ]
+
+    assert (
+        get_responses(
+            conn,
+            b"OK =PandA SW: 4.1 FPGA: 4.1.0 816147d6 00000000 rootfs: PandA 4.1\n",
+        )
+        == expected_result
+    )
+
+    major, minor = expected_result[0][1].software_api()
+
+    assert major == 4
+    assert minor == 1
+
+
+def test_identify_raises_error_if_invalid_id():
+    conn = ControlConnection()
+    cmd = Identify()
+    conn.send(cmd)
+
+    # with pytest.raises(AssertionError):
+    assert get_responses(
+        conn,
+        b"OK =PandA NOT_SW: 4.1 FPGA: 4.1.0 816147d6 00000000 rootfs: PandA 4.1\n",
+    ) == [
+        (
+            cmd,
+            ACommandError(
+                "Identify() raised error:\n"
+                "AssertionError: Recieved unexpected response as PandA identification: "
+                "[PandA NOT_SW: 4.1 FPGA: 4.1.0 816147d6 00000000 rootfs: PandA 4.1]. "
+                "Expected response in format: ^PandA SW: (.*) FPGA: (.*) rootfs: (.*)"
+            ),
+        )
+    ]
+
+
+def test_identification_raises_error_if_no_software_match():
+    id = Identification(software="10", fpga="", rootfs="")
+
+    with pytest.raises(AssertionError, match="PandA SW: 10 does not match"):
+        id.software_api()
+
+
 def test_get_line_error_when_multiline():
     conn = ControlConnection()
     cmd = GetLine("PCAP.ACTIVE")
@@ -83,7 +143,7 @@ def test_get_line_error_when_multiline():
     assert get_responses(conn, b"!ACTIVE 5 bit_out\n.\n") == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetLine(field='PCAP.ACTIVE') raised error:\n"
                 "AssertionError: 'PCAP.ACTIVE?' -> '!ACTIVE 5 bit_out\\n.'"
             ),
@@ -98,7 +158,7 @@ def test_get_line_error_no_ok():
     assert get_responses(conn, b"NOT OK\n") == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetLine(field='PCAP.ACTIVE') raised error:\n"
                 "AssertionError: 'PCAP.ACTIVE?' -> 'NOT OK'"
             ),
@@ -123,7 +183,7 @@ def test_get_multiline_error_when_single_line():
     assert get_responses(conn, b"1\n") == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetMultiline(field='PCAP.*') raised error:\n"
                 "AssertionError: 'PCAP.*?' -> '1'"
             ),
@@ -138,10 +198,10 @@ def test_connect_put_single_line():
     assert get_responses(conn, b"OK\n") == [(cmd, None)]
 
 
-class ACommandException(Exception):
-    # Compare equal to a CommandException with the same message
+class ACommandError(Exception):
+    # Compare equal to a CommandError with the same message
     def __eq__(self, other):
-        return isinstance(other, CommandException) and other.args == self.args
+        return isinstance(other, CommandError) and other.args == self.args
 
 
 def test_put_fails_with_single_line_exception():
@@ -151,7 +211,7 @@ def test_put_fails_with_single_line_exception():
     assert get_responses(conn, b"ERR No such field\n") == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "Put(field='PCAP.blah', value='something') raised error:\n"
                 "AssertionError: 'PCAP.blah=something' -> 'ERR No such field'"
             ),
@@ -166,7 +226,7 @@ def test_put_fails_with_multiline_exception():
     assert get_responses(conn, b"!This is bad\n!Very bad\n!Don't do this\n.\n") == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "Put(field='PCAP.blah', value='something') raised error:\n"
                 "AssertionError: 'PCAP.blah=something' -> "
                 '"!This is bad\\n!Very bad\\n!Don\'t do this\\n."'
@@ -198,11 +258,35 @@ def test_connect_put_no_value():
     assert get_responses(conn, b"OK\n") == [(cmd, None)]
 
 
-def test_connect_append():
+@pytest.mark.parametrize(
+    "last,expected",
+    [
+        (False, b"SEQ1.TABLE<<\n1048576\n0\n1000\n1000\n\n"),
+        (True, b"SEQ1.TABLE<<|\n1048576\n0\n1000\n1000\n\n"),
+    ],
+)
+def test_connect_append(last, expected):
     conn = ControlConnection()
-    cmd = Append("SEQ1.TABLE", ["1048576", "0", "1000", "1000"])
-    assert conn.send(cmd) == b"SEQ1.TABLE<<\n1048576\n0\n1000\n1000\n\n"
+    conn.set_api((4, 0))
+    cmd = Append("SEQ1.TABLE", ["1048576", "0", "1000", "1000"], last=last)
+    assert conn.send(cmd) == expected
     assert get_responses(conn, b"OK\n") == [(cmd, None)]
+
+
+def test_connect_append_old_api_raises_for_unsupported_options():
+    conn = ControlConnection()
+    conn.set_api((3, 9))
+    cmd = Append("SEQ1.TABLE", ["1048576", "0", "1000", "1000"], last=True)
+    with pytest.raises(VersionError) as ve:
+        conn.send(cmd)
+    assert str(ve.value) == "option `last=True` requires API version 4.0 or above"
+
+
+def test_connect_append_old_api_does_not_raise_for_supported_options():
+    conn = ControlConnection()
+    conn.set_api((3, 9))
+    cmd = Append("SEQ1.TABLE", ["1048576", "0", "1000", "1000"], last=False)
+    conn.send(cmd)
 
 
 def test_connect_append_multi_bad_list_format():
@@ -274,7 +358,7 @@ def test_get_block_info_error():
     assert get_responses(conn) == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetBlockInfo(skip_description=False) raised error:\n"
                 "AssertionError: '*BLOCKS?' -> 'ERR Cannot read blocks'"
             ),
@@ -299,7 +383,7 @@ def test_get_block_info_desc_err():
     assert get_responses(conn) == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetBlockInfo(skip_description=False) raised error:\n"
                 "AssertionError: '*DESC.PCAP?' -> 'ERR could not get description'"
             ),
@@ -425,7 +509,7 @@ def test_get_fields_non_existant_block():
     assert get_responses(conn) == [
         (
             cmd,
-            ACommandException(
+            ACommandError(
                 "GetFieldInfo(block='FOO', extended_metadata=True) raised error:\n"
                 "AssertionError: 'FOO.*?' -> 'ERR No such block'"
             ),
@@ -909,9 +993,18 @@ def test_get_fields_parameterized_type(
     ]
 
 
-def test_get_fields_type_table():
+@pytest.mark.parametrize(
+    "api_version,expected_has_mode",
+    [
+        ((3, 9), False),
+        ((4, 0), True),
+        ((4, 1), True),
+    ],
+)
+def test_get_fields_type_table(api_version, expected_has_mode):
     """Test for table field type, including descriptions and retrieving enum labels"""
     conn = ControlConnection()
+    conn.set_api(api_version)
     cmd = GetFieldInfo("SEQ")
     assert conn.send(cmd) == b"SEQ.*?\n"
 
@@ -978,6 +1071,7 @@ def test_get_fields_type_table():
                             labels=None,
                         ),
                     },
+                    has_mode=expected_has_mode,
                 )
             },
         )
@@ -988,7 +1082,7 @@ def test_get_pcap_bits_labels():
     """Simple working testcase for GetPcapBitsLabels"""
 
     # PandA's return data when it receives "PCAP.*?"
-    PCAP_RETURN = [
+    pcap_return = [
         "!BITS2 12 ext_out bits",
         "!SHIFT_SUM 4 param uint",
         "!BITS0 10 ext_out bits",
@@ -996,10 +1090,10 @@ def test_get_pcap_bits_labels():
     ]
 
     # PandA's return data when it receives "PCAP.BITS2.BITS?"
-    BITS2_RETURN = ["!PCOMP2.OUT", "!PGEN1.ACTIVE", "!PGEN2.ACTIVE", "!PULSE1.OUT", "."]
+    bits2_return = ["!PCOMP2.OUT", "!PGEN1.ACTIVE", "!PGEN2.ACTIVE", "!PULSE1.OUT", "."]
 
     # PandA's return data when it receives "PCAP.BITS0.BITS?"
-    BITS0_RETURN = [
+    bits0_return = [
         "!SFP3_SYNC_IN.BIT8",
         "!SFP3_SYNC_IN.BIT9",
         "!SFP3_SYNC_IN.BIT10",
@@ -1011,18 +1105,18 @@ def test_get_pcap_bits_labels():
     assert conn.send(cmd) == b"PCAP.*?\n"
 
     # First yield, requesting response for PCAP.*?
-    response_bytes = "\n".join(PCAP_RETURN).encode() + b"\n"
+    response_bytes = "\n".join(pcap_return).encode() + b"\n"
     assert conn.receive_bytes(response_bytes) == b"PCAP.BITS2.BITS?\nPCAP.BITS0.BITS?\n"
 
     # First of the .BITS? yields
-    response_bytes = "\n".join(BITS2_RETURN).encode() + b"\n"
+    response_bytes = "\n".join(bits2_return).encode() + b"\n"
     assert (
         conn.receive_bytes(response_bytes) == b""
     )  # No data returned as there's still one outstanding request
 
     # Second of the .BITS? yields - as this is the last response we can call
     # get_responses to also get the overall result
-    response_bytes = "\n".join(BITS0_RETURN).encode() + b"\n"
+    response_bytes = "\n".join(bits0_return).encode() + b"\n"
 
     assert not get_responses(conn)
     assert get_responses(conn, response_bytes) == [
@@ -1049,7 +1143,7 @@ def test_get_pcap_bits_labels_no_bits_fields():
     """Test we get no response when no BITS fields are returned by the PandA"""
 
     # PandA's return data when it receives "PCAP.*?"
-    PCAP_RETURN = [
+    pcap_return = [
         "!SHIFT_SUM 4 param uint",
         "!ACTIVE 5 bit_out",
         "!ENABLE 0 bit_mux",
@@ -1060,7 +1154,7 @@ def test_get_pcap_bits_labels_no_bits_fields():
     assert conn.send(cmd) == b"PCAP.*?\n"
 
     # As there are no BITS fields in the PCAP return, expect no response
-    response_bytes = "\n".join(PCAP_RETURN).encode() + b"\n"
+    response_bytes = "\n".join(pcap_return).encode() + b"\n"
     assert conn.receive_bytes(response_bytes) == b""
 
 
@@ -1069,7 +1163,7 @@ def test_expected_exception_when_receive_without_send():
     expected exception"""
 
     conn = ControlConnection()
-    with pytest.raises(NoContextAvailable):
+    with pytest.raises(NoContextAvailableError):
         conn.receive_bytes(b"abc\n")
 
 

@@ -20,6 +20,8 @@ from pandablocks.responses import (
     StartData,
 )
 
+DUMMY_SERVER_DEFAULT_SW_VERSION = (4, 1)
+
 
 def chunked_read(f: BufferedReader, size: int) -> Iterator[bytes]:
     data = f.read(size)
@@ -283,17 +285,25 @@ class DummyServer:
     # Items are removed from the Dict when they are sent.
     expected_message_responses: dict[str, str] = {}
 
-    def __init__(self) -> None:
+    def __init__(
+        self, software_api: tuple[int, int] = DUMMY_SERVER_DEFAULT_SW_VERSION
+    ) -> None:
         # This will be added to whenever control port gets a message
         self.received: list[str] = []
         # Add to this to give the control port something to send back
-        self.send: deque[str] = deque()
+        self.send: deque[str] = deque(
+            [
+                f"OK =PandA SW: {software_api[0]},{software_api[0]} "
+                "FPGA: 4.1.0 816147d6 00000000 rootfs: PandA 4.1"
+            ]
+        )
         # Add to this to give the data port something to send
         self.data: Iterable[bytes] = []
         # Close the data connection once all data has been sent
         self.close_data_when_done = False
-        # Open client connections, closed on shutdown()
-        self._writers: set[asyncio.StreamWriter] = set()
+
+        # Track active connections
+        self._connections: set[asyncio.StreamWriter] = set()
 
         if self.debug and os.path.isfile(self._debug_file):
             os.remove(self._debug_file)
@@ -301,9 +311,9 @@ class DummyServer:
     async def handle_ctrl(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ):
+        self._connections.add(writer)
         buf = Buffer()
         is_multiline = False
-        self._writers.add(writer)
 
         while True:
             received = await reader.read(4096)
@@ -330,18 +340,16 @@ class DummyServer:
     async def handle_data(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ):
+        self._connections.add(writer)
+
         # oneshot data writer
-        self._writers.add(writer)
         await reader.read(4096)
         for data in self.data:
             await asyncio.sleep(0.1)
             writer.write(data)
             await writer.drain()
-        if not self.close_data_when_done:
-            # Hold the connection open until the client disconnects, otherwise
-            # Python >= 3.12 closes it when the writer is garbage collected
-            await reader.read()
-        writer.close()
+        if self.close_data_when_done:
+            writer.close()
 
     async def open(self):
         self._ctrl_server = await asyncio.start_server(
@@ -352,40 +360,69 @@ class DummyServer:
         )
 
     async def close(self):
-        """Stop accepting connections, leaving existing ones open"""
+        # close any existing connections so handler tasks can exit
+        for c in list(self._connections):
+            c.close()
+            try:
+                await c.wait_closed()
+            except ConnectionError:
+                pass
+            self._connections.discard(c)
+
+        # shutdown the server
         self._ctrl_server.close()
         self._data_server.close()
 
-    async def shutdown(self):
-        """Stop accepting connections and close existing ones"""
-        await self.close()
-        for writer in self._writers:
-            writer.close()
-        # Python >= 3.12 waits for open connections to close here
         await self._ctrl_server.wait_closed()
         await self._data_server.wait_closed()
 
 
 @pytest_asyncio.fixture
 async def dummy_server_async():
-    server = DummyServer()
-    await server.open()
-    yield server
-    await server.shutdown()
+    server = None
+
+    async def _create_server(
+        software_api: tuple[int, int] = DUMMY_SERVER_DEFAULT_SW_VERSION,
+    ):
+        nonlocal server
+        if server:
+            raise RuntimeError("only one server can run at a time.")
+        server = DummyServer(software_api=software_api)
+        await server.open()
+        return server
+
+    try:
+        yield _create_server
+    finally:
+        await server.close()
 
 
 @pytest_asyncio.fixture
 def dummy_server_in_thread():
     loop = asyncio.new_event_loop()
-    server = DummyServer()
     t = threading.Thread(target=loop.run_forever)
     t.start()
-    f = asyncio.run_coroutine_threadsafe(server.open(), loop)
-    f.result()
-    yield server
-    asyncio.run_coroutine_threadsafe(server.shutdown(), loop).result()
-    loop.call_soon_threadsafe(loop.stop())
-    t.join()
+
+    server_container = {"server": None}
+
+    def _create_server(software_api: tuple[int, int] = DUMMY_SERVER_DEFAULT_SW_VERSION):
+        if server_container["server"] is not None:
+            raise RuntimeError("only one server can run at a time.")
+        server = DummyServer(software_api=software_api)
+        server_container["server"] = server
+        # Run server.open() in the server's event loop
+        fut = asyncio.run_coroutine_threadsafe(server.open(), loop)
+        fut.result()
+        return server
+
+    try:
+        yield _create_server
+    finally:
+        server = server_container["server"]
+        if server:
+            asyncio.run_coroutine_threadsafe(server.close(), loop).result()
+        loop.call_soon_threadsafe(loop.stop)
+        t.join()
 
 
 STATE_RESPONSES = [

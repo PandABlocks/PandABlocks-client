@@ -2,7 +2,7 @@
 
 ## Check your version of python
 
-You will need python 3.7 or later. You can check your version of python by
+You will need python 3.9 or later. You can check your version of python by
 typing into a terminal:
 
 ```
@@ -30,7 +30,7 @@ $ python3 -m pip install pandablocks
 If you need to write HDF files you should install the hdf5 extra:
 
 ```
-$ python3 -m pip install pandablocks[hdf5]
+$ python3 -m pip install pandablocks[h5py]
 ```
 
 If you require a feature that is not currently released you can also install

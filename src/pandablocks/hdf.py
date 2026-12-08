@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 import h5py
 import numpy as np
 
-from pandablocks.commands import Arm
+from pandablocks.commands import Arm, Disarm
 
 from .asyncio import AsyncioClient
 from .connections import GATE_DURATION_FIELD, SAMPLES_FIELD
@@ -18,7 +18,7 @@ __all__ = [
     "Pipeline",
     "HDFWriter",
     "FrameProcessor",
-    "HDFDataOverrunException",
+    "HDFDataOverrunError",
     "create_pipeline",
     "create_default_pipeline",
     "stop_pipeline",
@@ -26,7 +26,7 @@ __all__ = [
 ]
 
 
-class HDFDataOverrunException(Exception):
+class HDFDataOverrunError(Exception):
     """Raised if `DATA_OVERRUN` occurs while receiving data for HDF file"""
 
 
@@ -278,12 +278,16 @@ async def write_hdf_files(
         arm: Whether to arm PCAP at the start, and after each successful acquisition
 
     Raises:
-        HDFDataOverrunException: if there is a data overrun.
+        HDFDataOverrunError: if there is a data overrun.
     """
     counter = 0
 
     end_data = None
     pipeline = create_default_pipeline(file_names, {})
+
+    if arm:
+        await client.send(Disarm())
+
     try:
         async for data in client.data(scaled=False, flush_period=flush_period):
             pipeline[0].queue.put_nowait(data)
@@ -297,7 +301,7 @@ async def write_hdf_files(
                 # Told to arm at the beginning, and after each acquisition ends
                 await client.send(Arm())
         if end_data and end_data.reason == EndReason.DATA_OVERRUN:
-            raise HDFDataOverrunException(
+            raise HDFDataOverrunError(
                 "Data overrun - streaming aborted! Last frame may be corrupt."
             )
     finally:
