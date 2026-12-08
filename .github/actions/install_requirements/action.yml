@@ -6,7 +6,7 @@ inputs:
     default: "dev"
   pip-install:
     description: Parameters to pass to pip install
-    default: "$([ -f dev-requirements.txt ] && echo '-c dev-requirements.txt') -e .[dev]"
+    default: "$([ -f dev-requirements.txt ] && echo '-c dev-requirements.txt') -e . --group dev"
 
 runs:
   using: composite
@@ -26,7 +26,10 @@ runs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install packages
-      run: pip install ${{ inputs.pip-install }}
+      # pip>=25.1 is required for --group support
+      run: |
+        pip install --upgrade "pip>=25.1"
+        pip install ${{ inputs.pip-install }}
       shell: bash
 
     - name: Report what was installed
