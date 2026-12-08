@@ -27,7 +27,10 @@ async def test_asyncio_bad_put_raises(dummy_server_async):
     async with AsyncioClient("localhost") as client:
         with pytest.raises(CommandException) as cm:
             await asyncio.wait_for(client.send(Put("PCAP.thing", 1)), timeout=1)
-        assert str(cm.value) == "Put(field='PCAP.thing', value=1) -> ERR no such field"
+        assert (
+            str(cm.value) == "Put(field='PCAP.thing', value=1) raised error:\n"
+            "AssertionError: 'PCAP.thing=1' -> 'ERR no such field'"
+        )
     assert dummy_server_async.received == ["PCAP.thing=1"]
 
 
@@ -102,6 +105,36 @@ async def test_asyncio_data_timeout(dummy_server_async, fast_dump):
         with pytest.raises(asyncio.TimeoutError, match="No data received for 0.1s"):
             async for _ in client.data(frame_timeout=0.1):
                 "This goes forever, when it runs out of data we will get our timeout"
+
+
+async def test_asyncio_empty_frame_error():
+    dummy_data = [b"ABC"] * 10 + [b""]
+    dummy_data_iter = iter(dummy_data)
+
+    async def dummy_read(n):
+        return dummy_data_iter.__next__()
+
+    reader = asyncio.StreamReader()
+    reader.read = dummy_read
+
+    written = []
+
+    class DummyControlStream:
+        async def write_and_drain(self, data):
+            written.append(data)
+
+    class DummyControlConnection:
+        def receive_bytes(self, data):
+            return data
+
+    client = AsyncioClient("localhost")
+    client._ctrl_stream = DummyControlStream()
+    client._ctrl_connection = DummyControlConnection()
+    with pytest.raises(
+        ConnectionError, match="Received an empty packet. Closing connection."
+    ):
+        await client._ctrl_read_forever(reader)
+    assert written == dummy_data[:-1]
 
 
 @pytest.mark.asyncio

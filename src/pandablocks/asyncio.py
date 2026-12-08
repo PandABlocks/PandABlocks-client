@@ -1,8 +1,9 @@
 import asyncio
 import logging
 from asyncio.streams import StreamReader, StreamWriter
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import suppress
-from typing import AsyncGenerator, Dict, Iterable, Optional
+from typing import Optional
 
 from .commands import Command, T
 from .connections import ControlConnection, DataConnection
@@ -69,7 +70,7 @@ class AsyncioClient:
         self._host = host
         self._ctrl_connection: ControlConnection | None = None
         self._ctrl_task: Optional[asyncio.Task] = None
-        self._ctrl_queues: Dict[int, asyncio.Queue] = {}
+        self._ctrl_queues: dict[int, asyncio.Queue] = {}
         self._ctrl_stream = _StreamHelper()
 
     async def connect(self):
@@ -106,8 +107,21 @@ class AsyncioClient:
         await self.close()
 
     async def _ctrl_read_forever(self, reader: asyncio.StreamReader):
+        """Continually read data from the stream reader and add to the data queue.
+
+        Args:
+            reader: The `StreamReader` to read from
+        """
         while True:
             received = await reader.read(4096)
+            if received == b"":
+                error_str = (
+                    "Received an empty packet. Closing connection. "
+                    "Has the PandA disconnected?"
+                )
+                logging.error(error_str)
+                raise ConnectionError(error_str)
+
             try:
                 if not self._ctrl_connection:
                     raise RuntimeError("Client disconnected during read!")
